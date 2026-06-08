@@ -93,6 +93,29 @@ export default function App() {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [agentLog]);
 
+  const isRunning = phase === "running";
+
+  async function callAgent(agentKey, endpoint, payload) {
+    setPhase("running");
+    log(agentKey, `Running ${MCP_AGENTS[agentKey].name}…`, "start");
+
+    const res = await fetch(`${BACKEND_BASE}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const { ok, data, error } = await res.json();
+    if (!ok) {
+      const message = error?.message || "Unknown error";
+      log(agentKey, `Error: ${message}`, "error");
+      setPhase("idle");
+      throw new Error(message);
+    }
+
+    return data;
+  }
+
   async function executeRunPipeline() {
     if (!goal.trim()) return;
     setPhase("running");
@@ -135,6 +158,73 @@ export default function App() {
     }
   }
 
+  async function executePlanner() {
+    if (!goal.trim()) {
+      log("planner", "Enter a goal first to generate tasks.", "error");
+      return;
+    }
+    setAgentLog([]);
+    setTasks([]);
+    setSchedule([]);
+    setReminders([]);
+    setInsights(null);
+
+    try {
+      const result = await callAgent("planner", "/api/agents/planner", { goal, maxTasks: 6 });
+      const rawTasks = result.tasks?.map((t) => ({ ...t, status: "todo" })) || [];
+      setTasks(rawTasks);
+      log("planner", `Created ${rawTasks.length} tasks`, "success");
+      setPhase("done");
+      setActiveTab("tasks");
+    } catch (err) {
+      // Error logged by callAgent
+    }
+  }
+
+  async function executeScheduler() {
+    if (!tasks.length) {
+      log("scheduler", "Generate tasks first with Planner.", "error");
+      return;
+    }
+    setSchedule([]);
+    try {
+      const result = await callAgent("scheduler", "/api/agents/scheduler", { tasks });
+      setSchedule(result.schedule || []);
+      log("scheduler", `Scheduled ${result.schedule?.length || 0} time blocks`, "success");
+      setPhase("done");
+      setActiveTab("today");
+    } catch (err) {}
+  }
+
+  async function executeReminder() {
+    if (!tasks.length) {
+      log("reminder", "Generate tasks first with Planner.", "error");
+      return;
+    }
+    setReminders([]);
+    try {
+      const result = await callAgent("reminder", "/api/agents/reminder", { tasks, schedule });
+      setReminders(result.reminders || []);
+      log("reminder", `Created ${result.reminders?.length || 0} reminders`, "success");
+      setPhase("done");
+      setActiveTab("reminders");
+    } catch (err) {}
+  }
+
+  async function executeAnalyzer() {
+    if (!tasks.length) {
+      log("analyzer", "Generate tasks first with Planner.", "error");
+      return;
+    }
+    try {
+      const result = await callAgent("analyzer", "/api/agents/analyzer", { tasks, schedule, reminders });
+      setInsights(result.insights || null);
+      log("analyzer", result.insights?.suggestion || "Analysis complete", "success");
+      setPhase("done");
+      setActiveTab("insights");
+    } catch (err) {}
+  }
+
   function toggleStatus(id) {
     setTasks((prev) =>
       prev.map((t) => {
@@ -169,7 +259,32 @@ export default function App() {
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           {Object.entries(MCP_AGENTS).map(([key, ag]) => (
-            <div key={key} title={ag.role} style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 20, border: `1px solid ${activeAgents[key] ? ag.color : "#2A2A38"}`, background: activeAgents[key] ? `${ag.color}20` : "transparent", transition: "all 0.3s", fontSize: 12, color: activeAgents[key] ? ag.color : "#6B6B80" }}>
+            <div
+              key={key}
+              title={`Click to run ${ag.name}`}
+              role="button"
+              onClick={() => {
+                if (isRunning) return;
+                if (key === "planner") return executePlanner();
+                if (key === "scheduler") return executeScheduler();
+                if (key === "reminder") return executeReminder();
+                if (key === "analyzer") return executeAnalyzer();
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "4px 10px",
+                borderRadius: 20,
+                border: `1px solid ${activeAgents[key] ? ag.color : "#2A2A38"}`,
+                background: activeAgents[key] ? `${ag.color}20` : "transparent",
+                transition: "all 0.3s",
+                fontSize: 12,
+                color: activeAgents[key] ? ag.color : "#6B6B80",
+                cursor: isRunning ? "not-allowed" : "pointer",
+                opacity: isRunning ? 0.7 : 1,
+              }}
+            >
               <span style={{ fontSize: 14 }}>{ag.icon}</span>
               <span style={{ display: "none", "@media(min-width:600px)": { display: "inline" } }}>{ag.name.split(" ")[0]}</span>
               {activeAgents[key] && <span style={{ width: 6, height: 6, borderRadius: "50%", background: ag.color, animation: "pulse 1s infinite" }} />}
@@ -213,10 +328,10 @@ export default function App() {
             onChange={(e) => setGoal(e.target.value)}
             disabled={phase === "running"}
           />
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 12 }}>
-            <div style={{ fontSize: 12, color: "#4B4B60" }}>4 AI agents will plan, schedule, and manage your tasks</div>
-            <button className="run-btn" onClick={executeRunPipeline} disabled={phase === "running" || !goal.trim()}>
-              {phase === "running" ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 12, color: "#4B4B60", flex: 1 }}>Click an agent icon in the header to run it individually, or use the full pipeline button.</div>
+            <button className="run-btn" onClick={executeRunPipeline} disabled={isRunning || !goal.trim()}>
+              {isRunning ? (
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ width: 14, height: 14, border: "2px solid white", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.7s linear infinite", display: "inline-block" }} />
                   Agents working…
